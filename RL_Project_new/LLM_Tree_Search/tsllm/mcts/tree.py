@@ -326,24 +326,30 @@ class MCTS(object):
             self._expand_leaf_node(root, simulate_env, policy_forward_fn)
         else:
             root = self.root
-        if sample:
-            self._add_exploration_noise(root)
 
         def save_tree():
             if save_path is not None:
                 json.dump(root.to_json(), open(save_path, "w"), indent=2)
 
-        for n in range(self._num_simulations):
-            simulate_env_copy = simulate_env.copy()
-            simulate_env_copy.battle_mode = simulate_env_copy.mcts_mode
-            self._simulate(root, simulate_env_copy, policy_forward_fn)
+        try:
+            if sample:
+                self._add_exploration_noise(root)
 
-            if len(self.answers) > 0:
-                save_tree()
-                return True
+            for n in range(self._num_simulations):
+                simulate_env_copy = simulate_env.copy()
+                simulate_env_copy.battle_mode = simulate_env_copy.mcts_mode
+                self._simulate(root, simulate_env_copy, policy_forward_fn)
 
-        save_tree()
-        return False
+                if len(self.answers) > 0:
+                    save_tree()
+                    return True
+
+            save_tree()
+            return False
+        finally:
+            if sample:
+                # Noise belongs to this search, not subsequent uses of the tree.
+                self.reset_prior(root)
 
     def rollout(
         self,

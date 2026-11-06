@@ -137,3 +137,73 @@ def test_beam_search_continues_a_partially_expanded_mcts_tree():
     assert not root.children["B"].is_leaf()
     assert len(critic.calls) == critic_calls + 1
     assert env.answer == ""
+
+
+@pytest.mark.parametrize("winner", [1, 2])
+def test_answer_search_noise_does_not_leak_between_calls(monkeypatch, winner):
+    env = TinyEnv(winner=winner)
+    critic = TinyCritic()
+    search = MCTS(
+        {"num_simulations": 2, "no_terminal_reward": False, "root_noise_weight": 0.5}
+    )
+    monkeypatch.setattr(np.random, "dirichlet", lambda alpha: np.array([0.05, 0.95]))
+    simulate = search._simulate
+    observed_priors = []
+
+    def observe_simulation(root, *args):
+        observed_priors.append([child.prior_p for child in root.children.values()])
+        return simulate(root, *args)
+
+    monkeypatch.setattr(search, "_simulate", observe_simulation)
+    for sample in [True, True, False]:
+        observed_priors.clear()
+        search.answers.clear()
+        assert search.try_search_right_answer(env, critic, sample=sample) is (winner == 1)
+        expected = [0.4, 0.6] if sample else [0.75, 0.25]
+        assert observed_priors
+        for priors in observed_priors:
+            assert priors == pytest.approx(expected)
+        assert [c.prior_p for c in search.root.children.values()] == [0.75, 0.25]
+
+
+@pytest.mark.parametrize("failure_source", ["environment", "critic"])
+def test_answer_search_restores_priors_after_failure(monkeypatch, failure_source):
+    env = TinyEnv(depth=2)
+    critic = TinyCritic()
+    search = MCTS({"num_simulations": 2, "no_terminal_reward": False})
+    monkeypatch.setattr(np.random, "dirichlet", lambda alpha: np.array([0.05, 0.95]))
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("search failed")
+
+    with monkeypatch.context() as failure:
+        if failure_source == "environment":
+            failure.setattr(TinyEnv, "step", fail)
+            failing_critic = critic
+        else:
+            def failing_critic(states):
+                if critic.calls:
+                    fail()
+                return critic(states)
+
+        with pytest.raises(RuntimeError, match="search failed"):
+            search.try_search_right_answer(env, failing_critic, sample=True)
+
+    root = search.root
+    assert [c.prior_p for c in root.children.values()] == [0.75, 0.25]
+    assert search.try_search_right_answer(env, critic, sample=False)
+    assert search.root is root
+    assert env.answer == ""
+
+
+def test_unsampled_answer_search_preserves_existing_priors():
+    env = TinyEnv()
+    critic = TinyCritic()
+    search = MCTS({"num_simulations": 1, "no_terminal_reward": False})
+    search.try_search_right_answer(env, critic, sample=False)
+    search.root.children["A"].prior_p = 0.6
+    search.root.children["B"].prior_p = 0.4
+
+    assert search.try_search_right_answer(env, critic, sample=False)
+
+    assert [c.prior_p for c in search.root.children.values()] == [0.6, 0.4]
