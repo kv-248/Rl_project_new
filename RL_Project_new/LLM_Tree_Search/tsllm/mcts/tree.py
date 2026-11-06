@@ -324,24 +324,32 @@ class MCTS(object):
             root = LanguageNode(text_state=simulate_env.get_state())
             self.root = root
             self._expand_leaf_node(root, simulate_env, policy_forward_fn)
-        if sample:
-            self._add_exploration_noise(root)
+        else:
+            root = self.root
 
         def save_tree():
             if save_path is not None:
                 json.dump(root.to_json(), open(save_path, "w"), indent=2)
 
-        for n in range(self._num_simulations):
-            simulate_env_copy = simulate_env.copy()
-            simulate_env_copy.battle_mode = simulate_env_copy.mcts_mode
-            self._simulate(root, simulate_env_copy, policy_forward_fn)
+        try:
+            if sample:
+                self._add_exploration_noise(root)
 
-            if len(self.answers) > 0:
-                save_tree()
-                return True
+            for n in range(self._num_simulations):
+                simulate_env_copy = simulate_env.copy()
+                simulate_env_copy.battle_mode = simulate_env_copy.mcts_mode
+                self._simulate(root, simulate_env_copy, policy_forward_fn)
 
-        save_tree()
-        return False
+                if len(self.answers) > 0:
+                    save_tree()
+                    return True
+
+            save_tree()
+            return False
+        finally:
+            if sample:
+                # Noise belongs to this search, not subsequent uses of the tree.
+                self.reset_prior(root)
 
     def rollout(
         self,
@@ -480,6 +488,8 @@ class MCTS(object):
             root = LanguageNode(text_state=simulate_env.get_state())
             self._expand_leaf_node(root, simulate_env, policy_forward_fn)
             self.root = root
+        else:
+            root = self.root
 
         end_nodes, top_k_nodes = [], [(-root._initial_value, root, simulate_env.copy())]
         k = beam_size
@@ -528,7 +538,8 @@ class MCTS(object):
                 )
                 if terminated or truncated:
                     node.set_as_terminate_node()
-                else:
+                elif node.is_leaf():
+                    # Reusing a tree can reach a node that is already expanded.
                     self._expand_leaf_node(node, new_env, policy_forward_fn)
 
             if len(end_nodes) == beam_size:
